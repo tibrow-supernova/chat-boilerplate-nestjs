@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chatbot Client</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        
+        .container {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        
+        .setup-section {
+            margin-bottom: 20px;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        
+        .form-group {
+            margin: 10px 0;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        
+        input, select {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            box-sizing: border-box;
+        }
+        
+        button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        
+        button:hover {
+            background-color: #0056b3;
+        }
+        
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        
+        .chat-container {
+            display: flex;
+            flex-direction: column;
+            height: 500px;
+        }
+        
+        .messages {
+            flex: 1;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 10px;
+            margin-bottom: 10px;
+            overflow-y: auto;
+            background-color: #fafafa;
+        }
+        
+        .message {
+            padding: 8px;
+            margin: 5px 0;
+            border-radius: 4px;
+            background-color: #e9ecef;
+        }
+        
+        .message.own {
+            background-color: #d4edda;
+            text-align: right;
+        }
+        
+        .message.other {
+            background-color: #f8f9fa;
+        }
+        
+        .input-area {
+            display: flex;
+            gap: 10px;
+        }
+        
+        .input-area input {
+            flex: 1;
+        }
+        
+        .online-users {
+            margin-top: 15px;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            background-color: #f8f9fa;
+        }
+        
+        .status {
+            margin-top: 10px;
+            padding: 10px;
+            border-radius: 4px;
+            text-align: center;
+        }
+        
+        .connected {
+            background-color: #d4edda;
+            color: #155724;
+        }
+        
+        .disconnected {
+            background-color: #f8d7da;
+            color: #721c24;
+        }
+        
+        .typing-indicator {
+            font-style: italic;
+            color: #6c757d;
+            padding: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Chatbot WebSocket Client</h1>
+        
+        <div class="setup-section">
+            <div class="form-group">
+                <label for="serverUrl">Server URL:</label>
+                <input type="text" id="serverUrl" value="http://localhost:3000" placeholder="Enter server URL">
+            </div>
+            
+            <div class="form-group">
+                <label for="username">Username:</label>
+                <input type="text" id="username" placeholder="Enter your username">
+            </div>
+            
+            <div class="form-group">
+                <label for="roomId">Room ID:</label>
+                <input type="text" id="roomId" value="general" placeholder="Enter room ID">
+            </div>
+            
+            <button id="connectBtn">Connect</button>
+            <button id="disconnectBtn" disabled>Disconnect</button>
+        </div>
+        
+        <div id="status" class="status disconnected">Disconnected</div>
+        
+        <div class="chat-container">
+            <div id="messages" class="messages">
+                <div class="message">Welcome to the chat! Connect to start chatting.</div>
+            </div>
+            
+            <div class="input-area">
+                <input type="text" id="messageInput" placeholder="Type your message..." disabled>
+                <button id="sendBtn" disabled>Send</button>
+            </div>
+            
+            <div class="typing-indicator" id="typingIndicator"></div>
+        </div>
+        
+        <div class="online-users">
+            <h3>Online Users:</h3>
+            <ul id="usersList"></ul>
+        </div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        let socket;
+        let currentUsername = '';
+        let currentRoom = 'general';
+        let isSocketConnected = false;
+        
+        // DOM Elements
+        const serverUrlInput = document.getElementById('serverUrl');
+        const usernameInput = document.getElementById('username');
+        const roomIdInput = document.getElementById('roomId');
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const statusDiv = document.getElementById('status');
+        const messagesDiv = document.getElementById('messages');
+        const messageInput = document.getElementById('messageInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const usersList = document.getElementById('usersList');
+        const typingIndicator = document.getElementById('typingIndicator');
+        
+        // Event Listeners
+        connectBtn.addEventListener('click', connectToServer);
+        disconnectBtn.addEventListener('click', disconnectFromServer);
+        sendBtn.addEventListener('click', sendMessage);
+        
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+        
+        // Handle typing indicator
+        let typingTimeout;
+        messageInput.addEventListener('keypress', () => {
+            if (currentRoom && currentUsername && isSocketConnected) {
+                socket.emit('typing', {
+                    room: currentRoom,
+                    username: currentUsername,
+                    isTyping: true
+                });
+                
+                clearTimeout(typingTimeout);
+                typingTimeout = setTimeout(() => {
+                    socket.emit('typing', {
+                        room: currentRoom,
+                        username: currentUsername,
+                        isTyping: false
+                    });
+                }, 1000);
+            }
+        });
+        
+        function connectToServer() {
+            const serverUrl = serverUrlInput.value.trim();
+            currentUsername = usernameInput.value.trim();
+            currentRoom = roomIdInput.value.trim() || 'general';
+            
+            if (!serverUrl) {
+                alert('Please enter a server URL');
+                return;
+            }
+            
+            if (!currentUsername) {
+                alert('Please enter a username');
+                return;
+            }
+            
+            // Disconnect if already connected
+            if (socket && isSocketConnected) {
+                socket.disconnect();
+            }
+            
+            try {
+                socket = io(serverUrl, {
+                    transports: ['websocket', 'polling'],
+                    withCredentials: true
+                });
+                
+                socket.on('connect', () => {
+                    console.log('Connected to server');
+                    updateStatus('Connected', true);
+                    
+                    // Join the room
+                    socket.emit('joinRoom', currentRoom);
+                    socket.emit('message', {
+                        userId: currentUsername,
+                        username: currentUsername,
+                        text: `${currentUsername} joined the room`,
+                        roomId: currentRoom
+                    });
+                    
+                    enableChat();
+                });
+                
+                socket.on('disconnect', () => {
+                    console.log('Disconnected from server');
+                    updateStatus('Disconnected', false);
+                    disableChat();
+                });
+                
+                socket.on('connected', (data) => {
+                    console.log('Socket connected with data:', data);
+                });
+                
+                socket.on('message', (message) => {
+                    addMessageToChat(message);
+                });
+                
+                socket.on('roomHistory', (messages) => {
+                    messagesDiv.innerHTML = '';
+                    messages.forEach(msg => addMessageToChat(msg, true));
+                });
+                
+                socket.on('joinedRoom', (room) => {
+                    currentRoom = room;
+                    addSystemMessage(`Joined room: ${room}`);
+                });
+                
+                socket.on('leftRoom', (room) => {
+                    addSystemMessage(`Left room: ${room}`);
+                });
+                
+                socket.on('userTyping', (data) => {
+                    if (data.isTyping) {
+                        typingIndicator.textContent = `${data.username} is typing...`;
+                    } else {
+                        typingIndicator.textContent = '';
+                    }
+                    
+                    setTimeout(() => {
+                        if (typingIndicator.textContent.includes(data.username)) {
+                            typingIndicator.textContent = '';
+                        }
+                    }, 2000);
+                });
+                
+                socket.on('onlineUsers', (users) => {
+                    updateOnlineUsers(users);
+                });
+                
+                socket.on('error', (error) => {
+                    console.error('Socket error:', error);
+                    addSystemMessage(`Error: ${error.message || error}`);
+                });
+                
+            } catch (error) {
+                console.error('Error connecting to server:', error);
+                addSystemMessage(`Connection error: ${error.message}`);
+            }
+        }
+        
+        function disconnectFromServer() {
+            if (socket && isSocketConnected) {
+                socket.disconnect();
+                updateStatus('Disconnected', false);
+                disableChat();
+                
+                // Clear typing indicator
+                typingIndicator.textContent = '';
+            }
+        }
+        
+        function sendMessage() {
+            const message = messageInput.value.trim();
+            
+            if (!message || !socket || !isSocketConnected) {
+                return;
+            }
+            
+            const messageData = {
+                userId: currentUsername,
+                username: currentUsername,
+                text: message,
+                roomId: currentRoom
+            };
+            
+            socket.emit('message', messageData);
+            messageInput.value = '';
+        }
+        
+        function addMessageToChat(message, isHistory = false) {
+            const messageElement = document.createElement('div');
+            messageElement.classList.add('message');
+            
+            if (message.username === currentUsername) {
+                messageElement.classList.add('own');
+            } else {
+                messageElement.classList.add('other');
+            }
+            
+            const timestamp = new Date(message.timestamp || message.createdAt).toLocaleTimeString();
+            
+            messageElement.innerHTML = `
+                <strong>${message.username}</strong>: ${message.text}
+                <br><small>${timestamp}</small>
+            `;
+            
+            messagesDiv.appendChild(messageElement);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+            
+            // Don't show join messages in history
+            if (!isHistory && message.text.includes('joined the room')) {
+                return;
+            }
+        }
+        
+        function addSystemMessage(text) {
+            const messageElement = document.createElement('div');
+            messageElement.classList.add('message');
+            messageElement.style.backgroundColor = '#d1ecf1';
+            messageElement.style.textAlign = 'center';
+            messageElement.innerHTML = `<em>${text}</em>`;
+            
+            messagesDiv.appendChild(messageElement);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+        
+        function updateStatus(text, isConnected) {
+            statusDiv.textContent = text;
+            statusDiv.className = isConnected ? 'status connected' : 'status disconnected';
+            isSocketConnected = isConnected;
+        }
+        
+        function updateOnlineUsers(users) {
+            usersList.innerHTML = '';
+            if (users && users.length > 0) {
+                users.forEach(user => {
+                    const li = document.createElement('li');
+                    li.textContent = user.username;
+                    usersList.appendChild(li);
+                });
+            } else {
+                const li = document.createElement('li');
+                li.textContent = 'No users online';
+                usersList.appendChild(li);
+            }
+        }
+        
+        function enableChat() {
+            messageInput.disabled = false;
+            sendBtn.disabled = false;
+            connectBtn.disabled = true;
+            disconnectBtn.disabled = false;
+        }
+        
+        function disableChat() {
+            messageInput.disabled = true;
+            sendBtn.disabled = true;
+            connectBtn.disabled = false;
+            disconnectBtn.disabled = true;
+        }
+        
+        // Initialize with a random username
+        usernameInput.value = 'user_' + Math.floor(Math.random() * 1000);
+    </script>
+</body>
+</html>
